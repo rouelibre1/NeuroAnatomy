@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Atlas cérébral 3D</title>
+<meta name="description" content="Explorez en 3D les structures du cerveau humain : cliquez pour voir leur nom et leur position.">
 </head>
 <body>
 <!-- ARTIFACT-START -->
-<title>Atlas cérébral 3D</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="Explorez en 3D les structures du cerveau humain : cliquez pour voir leur nom et leur position.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Figtree:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
@@ -23,10 +23,11 @@
   --muted: #5b6676;
   --line: #d3d9e1;
   --hover: #e6eaf0;
-  --accent: #b86e00;       /* or de la surbrillance */
+  --accent: #9a5a00;       /* or de l'interface (5,5:1 avec le blanc) */
   --accent-soft: #f6e3c4;
   --accent-fg: #ffffff;
-  --good: #2f7d4f;
+  --highlight: #ffb000;    /* or de la surbrillance dans la scène 3D (les deux thèmes) */
+  --good: #2a7347;
   --bad: #b23a3a;
   --shadow: 0 6px 24px rgba(20, 30, 45, .14);
   --font-display: "Bricolage Grotesque", "Figtree", system-ui, sans-serif;
@@ -57,6 +58,11 @@ body {
 }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: var(--accent-soft); color: var(--fg); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
 
 .app { display: grid; grid-template-columns: 340px 1fr; height: 100%; }
 
@@ -79,6 +85,7 @@ button, input, select { font: inherit; color: inherit; }
   width: 100%; box-sizing: border-box; padding: 9px 12px 9px 34px;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg);
 }
+.search input::placeholder { color: var(--muted); opacity: 1; }
 .search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); }
 
 .hemis { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
@@ -108,7 +115,7 @@ button, input, select { font: inherit; color: inherit; }
   border: 1px solid transparent; border-radius: 7px; background: none; cursor: pointer; color: var(--muted);
 }
 .icon-btn:hover { background: var(--hover); color: var(--fg); }
-.icon-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.cat-focus[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .cat-items { list-style: none; margin: 0 0 8px; padding: 0; }
 .cat[data-open="false"] .cat-items { display: none; }
 .item {
@@ -122,12 +129,16 @@ button, input, select { font: inherit; color: inherit; }
   flex: 1; min-width: 0; background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left;
   font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* boutons G / D : cible de 24 × 24 px minimum (WCAG 2.5.8) */
 .side {
-  font: 500 10.5px/1 var(--font-mono); color: var(--muted); border: 1px solid var(--line);
-  border-radius: 4px; padding: 2px 4px; flex: none;
+  display: inline-grid; place-items: center; box-sizing: border-box; min-width: 24px; height: 24px; padding: 0 5px;
+  font: 500 11px/1 var(--font-mono); color: var(--muted); background: none; border: 1px solid var(--line);
+  border-radius: 6px; flex: none; cursor: pointer;
 }
-.eye { width: 24px; height: 24px; }
-.panel-foot { padding-block: 10px max(12px, env(safe-area-inset-bottom, 0px)); color: var(--muted); font-size: 11.5px; border-top: 1px solid var(--line); }
+.side:hover { color: var(--fg); border-color: var(--muted); }
+.side[aria-pressed="true"] { color: var(--fg); border-color: var(--accent); }
+.eye { width: 28px; height: 28px; }
+.panel-foot { padding-block: 10px max(12px, env(safe-area-inset-bottom, 0px)); color: var(--muted); font-size: 12px; line-height: 1.5; border-top: 1px solid var(--line); }
 .panel-foot a { color: inherit; }
 
 /* ---------- Scène ---------- */
@@ -149,12 +160,18 @@ button, input, select { font: inherit; color: inherit; }
 }
 .tbtn:hover { background: var(--hover); }
 .tbtn[aria-pressed="true"] { background: var(--fg); color: var(--panel); }
-.tbtn.primary { background: var(--accent); color: var(--accent-fg); }
-.tbtn.primary:hover { filter: brightness(1.05); }
+/* bouton isolé dans la barre (Structures, Quiz) : garde le fond et le bord de .group */
+.group.tbtn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; background: var(--panel); }
+.group.tbtn:hover { background: var(--hover); }
+.group.tbtn.primary, .tbtn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.group.tbtn.primary:hover, .tbtn.primary:hover { filter: brightness(1.08); }
 .group select { border: 0; background: none; padding: 5px 4px; cursor: pointer; font-size: 12.5px; }
 .group input[type="range"] { width: 110px; accent-color: var(--accent); }
 .spacer { flex: 1; }
-.menu-btn { display: none; }
+.menu-btn.group { display: none; }
+/* grand écran : les groupes se rangent directement dans la barre */
+.tools-scroll { display: contents; }
+.stage canvas:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
 
 .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .tag {
@@ -194,10 +211,13 @@ button, input, select { font: inherit; color: inherit; }
 
 .hint {
   position: absolute; left: 50%; bottom: max(16px, env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
-  background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px;
-  font-size: 12.5px; color: var(--muted); box-shadow: var(--shadow); white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 7px 14px;
+  font-size: 12.5px; color: var(--muted); box-shadow: var(--shadow);
+  width: max-content; max-width: calc(100% - 24px); box-sizing: border-box; text-align: center; text-wrap: balance;
 }
 
+/* la fiche occupe le bas de la scène : l'aide s'efface tant qu'elle est ouverte */
+.stage:has(.card:not([hidden])) .hint { display: none; }
 .restore {
   position: absolute; left: max(12px, env(safe-area-inset-left, 0px)); bottom: max(12px, env(safe-area-inset-bottom, 0px));
   background: var(--accent); color: var(--accent-fg); border-color: var(--accent); box-shadow: var(--shadow); z-index: 4;
@@ -248,15 +268,23 @@ button, input, select { font: inherit; color: inherit; }
     padding-top: env(safe-area-inset-top, 0px);
   }
   .app[data-drawer="open"] .panel { transform: none; }
-  .menu-btn { display: inline-flex; }
+  .menu-btn.group { display: inline-flex; }
+  /* téléphone : Structures et Quiz restent fixes, les autres groupes défilent entre les deux */
   .toolbar {
-    left: 0; right: 0; top: 8px; flex-wrap: nowrap; overflow-x: auto; pointer-events: auto;
-    padding: 2px max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px));
-    scrollbar-width: none;
+    left: 0; right: 0; top: 8px; flex-wrap: nowrap; align-items: flex-start;
+    padding: 0 max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
   }
-  .toolbar::-webkit-scrollbar { display: none; }
   .toolbar > * { flex: none; }
   .toolbar .spacer { display: none; }
+  .tools-scroll {
+    display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none;
+    padding: 2px 20px 12px 2px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+            mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .tools-scroll::-webkit-scrollbar { display: none; }
+  .tools-scroll > * { flex: none; }
+  .toolbar > .group.tbtn { margin-top: 2px; }
   .group input[type="range"] { width: 80px; }
   .hide-sm { display: none; }
   /* téléphone : le quiz se range sous la scène */
@@ -301,15 +329,16 @@ button, input, select { font: inherit; color: inherit; }
   </aside>
 
   <main class="stage" id="stage">
-    <canvas id="canvas" aria-label="Modèle 3D du cerveau"></canvas>
+    <canvas id="canvas" tabindex="0" aria-label="Modèle 3D du cerveau. Flèches : passer d'une structure à sa voisine ; Entrée : la sélectionner." aria-describedby="hint"></canvas>
     <div class="labels" id="labels"></div>
     <div class="tooltip" id="tooltip" hidden></div>
 
     <div class="toolbar">
-      <button class="group tbtn menu-btn" id="menu-btn" aria-label="Afficher la liste des structures">
+      <button class="group tbtn menu-btn" id="menu-btn" aria-controls="panel" aria-expanded="false">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         Structures
       </button>
+      <div class="tools-scroll">
       <div class="group" role="group" aria-label="Vues">
         <span class="lbl hide-sm">Vue</span>
         <button class="tbtn" data-view="left" title="Vue latérale gauche">Gauche</button>
@@ -337,16 +366,19 @@ button, input, select { font: inherit; color: inherit; }
           <option value="axial">axiale</option>
         </select>
         <input id="clip-pos" type="range" min="0" max="1000" value="500" aria-label="Position de la coupe" hidden>
-        <button class="tbtn" id="clip-flip" title="Inverser le côté conservé" hidden>⇄</button>
+        <button class="tbtn" id="clip-flip" title="Inverser le côté conservé" aria-label="Inverser le côté conservé" hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></svg>
+        </button>
+      </div>
       </div>
       <span class="spacer"></span>
       <button class="group tbtn primary" id="quiz-btn">Quiz</button>
     </div>
 
 
-    <article class="card" id="card" hidden aria-live="polite">
+    <article class="card" id="card" hidden aria-labelledby="card-name">
       <button class="icon-btn close" id="card-close" aria-label="Fermer la fiche">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
       <div class="eyebrow"><span class="swatch" id="card-swatch"></span><span id="card-cat"></span></div>
       <h2 id="card-name"></h2>
@@ -362,17 +394,18 @@ button, input, select { font: inherit; color: inherit; }
     </article>
 
     <button class="btn restore" id="restore" hidden>Tout réafficher</button>
-    <div class="hint" id="hint">Glisser : tourner · Molette / pincer : zoomer · Clic droit : déplacer · Échap : désélectionner</div>
+    <div class="hint" id="hint">Glisser : tourner · Molette / pincer : zoomer · Clic droit : déplacer · Échap : désélectionner · Clavier : flèches puis Entrée</div>
+    <div class="sr-only" id="sr-status" role="status" aria-live="polite"></div>
 
     <div class="loading" id="loading">
       <div>
         Chargement du modèle anatomique…
-        <div class="bar"><i id="loading-bar"></i></div>
+        <div class="bar" id="loading-progress" role="progressbar" aria-label="Chargement du modèle" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="loading-bar"></i></div>
       </div>
     </div>
   </main>
 
-  <aside class="quiz" id="quiz" hidden aria-live="polite" aria-label="Quiz">
+  <aside class="quiz" id="quiz" hidden aria-label="Quiz">
     <div class="quiz-top">
       <div class="seg" role="group" aria-label="Type de question">
         <button id="qmode-find" aria-pressed="true">Trouver</button>
@@ -380,13 +413,13 @@ button, input, select { font: inherit; color: inherit; }
       </div>
       <span class="score" id="quiz-score">0 / 0</span>
       <button class="icon-btn" id="quiz-close" aria-label="Quitter le quiz">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </div>
     <div class="quiz-q" id="quiz-q">Cliquez dans la scène sur :</div>
     <div class="quiz-target" id="quiz-target"></div>
     <div class="choices" id="quiz-choices" hidden></div>
-    <div class="quiz-feedback" id="quiz-feedback"></div>
+    <div class="quiz-feedback" id="quiz-feedback" role="status" aria-live="polite"></div>
     <div class="quiz-actions">
       <button class="btn" id="quiz-skip">Montrer la réponse</button>
       <button class="btn" id="quiz-next">Question suivante</button>
