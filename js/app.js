@@ -3,11 +3,16 @@ import { OrbitControls } from '../vendor/addons/OrbitControls.js';
 import { CATEGORIES, STRUCTURES, HEMI_LONG, HIDDEN_BY_DEFAULT } from './catalog.js';
 
 const $ = (id) => document.getElementById(id);
-const HIGHLIGHT = new THREE.Color('#ffb000');
+const cssVar = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const HIGHLIGHT = new THREE.Color(cssVar('--highlight', '#ffb000'));
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const SIDE_SHORT = { L: 'G', R: 'D', M: '' };
 
 const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+// rendu à la demande : la scène n'est redessinée que si quelque chose a changé
+let needsRender = true;
+const invalidate = () => { needsRender = true; };
 
 // ---------------------------------------------------------------- état
 const state = {
@@ -51,8 +56,8 @@ const clipPlane = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
 const brainBox = new THREE.Box3();
 
 function readStageColor() {
-  const c = getComputedStyle(document.documentElement).getPropertyValue('--stage').trim() || '#0b1016';
-  scene.background = new THREE.Color(c);
+  scene.background = new THREE.Color(cssVar('--stage', '#0b1016'));
+  invalidate();
 }
 readStageColor();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readStageColor);
@@ -106,7 +111,11 @@ async function loadMeshBinary(onProgress) {
 async function load() {
   const [index, bin] = await Promise.all([
     fetch('./data/meshes.json').then((r) => r.json()),
-    loadMeshBinary((p) => { $('loading-bar').style.width = `${Math.round(p * 100)}%`; }),
+    loadMeshBinary((p) => {
+      const pct = Math.round(p * 100);
+      $('loading-bar').style.width = `${pct}%`;
+      $('loading-progress').setAttribute('aria-valuenow', String(pct));
+    }),
   ]);
 
   // couleurs : teinte de la catégorie, variations entre structures voisines
@@ -232,7 +241,7 @@ function applyState() {
     s.mesh.visible = vis;
     const m = s.mat;
     const ghost = isGhost(s, focus);
-    m.transparent = ghost;
+    if (m.transparent !== ghost) { m.transparent = ghost; m.needsUpdate = true; }
     m.opacity = ghost ? 0.11 : 1;
     m.depthWrite = !ghost;
     s.mesh.renderOrder = ghost ? 2 : 0;
@@ -245,10 +254,9 @@ function applyState() {
     } else if (ghost) {
       m.color.lerp(new THREE.Color(0x9aa6b5), 0.5);
     }
-    if (state.hover === s && !(focus && focus.has(s.id)) && !state.quiz) {
+    if (state.hover === s && !(focus && focus.has(s.id)) && (!state.quiz || state.keyCursor)) {
       m.emissive.setRGB(0.18, 0.18, 0.2);
     }
-    m.needsUpdate = true;
   }
   updateTree();
   updateCard();
@@ -265,7 +273,17 @@ function select(ids, { point = null, focusCam = false } = {}) {
   state.clickPoint = point;
   applyState();
   if (focusCam && ids.length) focusOn(ids.map((id) => state.byId.get(id)));
-  if (window.innerWidth <= 820 && ids.length) $('app').dataset.drawer = 'closed';
+  if (ids.length) {
+    const sides = ids.map((id) => state.byId.get(id).hemi);
+    announce(`${state.primary.name}, ${sides.length > 1 ? 'les deux hémisphères' : HEMI_LONG[state.primary.hemi].toLowerCase()} : sélectionné`);
+    if (isNarrow() && state.drawerOpen) setDrawer(false, { returnFocus: false });
+  }
+}
+function announce(text) {
+  const el = $('sr-status');
+  el.textContent = '';
+  // vider puis remplir : un lecteur d'écran relit même un message identique
+  requestAnimationFrame(() => { el.textContent = text; });
 }
 function clearSelection() {
   state.selection = new Set(); state.primary = null; state.catFocus = null; state.clickPoint = null;
@@ -353,9 +371,6 @@ function updateLabelsSet() {
   } else if (state.quiz.mode === 'find' && state.quiz.revealed) {
     list = [state.quiz.target];
   }
-  if (focus && state.showLabels && !inQuiz && state.others !== 'normal') {
-    // les noms des autres structures restent lisibles au survol seulement
-  }
   for (const s of labelList) if (!list.includes(s) && s.labelEl) { s.labelEl.remove(); s.labelEl = null; }
   for (const s of list) {
     if (!s.labelEl) {
@@ -369,20 +384,24 @@ function updateLabelsSet() {
     }
     s.labelEl.classList.toggle('sel', state.selection.has(s.id) || (inQuiz && state.quiz.target === s));
   }
+  // largeurs lues en une passe, après toutes les écritures : une seule mise en page
+  for (const s of list) {
+    if (s.labelEl.style.display !== 'none' || !s.labelW) s.labelW = s.labelEl.offsetWidth || s.labelW || 120;
+  }
   labelList = list;
 }
 
 // Rendu du tampon d'identifiants : chaque structure opaque est peinte avec une couleur unique.
 let occlusionDue = 0;
-function requestOcclusion(delay = 140) { occlusionDue = performance.now() + delay; }
-function renderIds() {
+function requestOcclusion(delay = 140) { occlusionDue = performance.now() + delay; invalidate(); }
+function renderIds(includeGhosts = false) {
   const focus = focusSet();
   const saved = [];
   const oldBg = scene.background;
   scene.background = null;
   for (const s of state.structures) {
     saved.push(s.mesh.visible);
-    if (s.mesh.visible && isGhost(s, focus)) s.mesh.visible = false;
+    if (s.mesh.visible && !includeGhosts && isGhost(s, focus)) s.mesh.visible = false;
     s.mesh.material = s.idMat;
   }
   headlight.visible = false;
@@ -446,7 +465,7 @@ function placeLabels() {
     if (!el) continue;
     if (!s.labelVisible) { el.style.display = 'none'; continue; }
     const q = screenOf(s.anchor);
-    const w = el.offsetWidth || 120, h = 22;
+    const w = s.labelW || 120, h = 22;
     const rect = { x: q.x - 4, y: q.y - h / 2, w, h };
     const sel = el.classList.contains('sel');
     const overlap = !sel && placed.some((r) => rect.x < r.x + r.w && rect.x + rect.w > r.x && rect.y < r.y + r.h && rect.y + rect.h > r.y);
@@ -472,14 +491,14 @@ function buildTree() {
     sec.innerHTML = `
       <div class="cat-head">
         <button class="cat-toggle" aria-expanded="false">
-          <svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="m9 6 6 6-6 6"/></svg>
+          <svg class="caret" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="m9 6 6 6-6 6"/></svg>
           <span class="swatch" style="background:${cat.color}"></span>
           <span>${cat.name}</span> <span class="cat-count">${keys.length}</span>
         </button>
         <button class="icon-btn cat-focus" aria-pressed="false" title="Surligner toute la catégorie et afficher les noms" aria-label="Surligner ${cat.name}">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
         </button>
-        <button class="icon-btn cat-eye" title="Afficher / masquer la catégorie" aria-label="Afficher ou masquer ${cat.name}">${eyeIcon(true)}</button>
+        <button class="icon-btn cat-eye" aria-pressed="true" title="Afficher / masquer la catégorie" aria-label="Afficher la catégorie ${cat.name}">${eyeIcon(true)}</button>
       </div>
       <ul class="cat-items"></ul>`;
     const ul = sec.querySelector('.cat-items');
@@ -490,9 +509,9 @@ function buildTree() {
       li.dataset.key = key;
       const sides = list.filter((s) => s.hemi !== 'M')
         .sort((a, b) => a.hemi.localeCompare(b.hemi))
-        .map((s) => `<button class="side" data-id="${s.id}" title="${HEMI_LONG[s.hemi]}">${SIDE_SHORT[s.hemi]}</button>`).join('');
+        .map((s) => `<button class="side" data-id="${s.id}" aria-pressed="false" title="${HEMI_LONG[s.hemi]}" aria-label="${s.name}, ${HEMI_LONG[s.hemi].toLowerCase()}">${SIDE_SHORT[s.hemi]}</button>`).join('');
       li.innerHTML = `<button class="item-name" title="${list[0].name}">${list[0].name}</button>${sides}
-        <button class="icon-btn eye" aria-label="Afficher ou masquer ${list[0].name}">${eyeIcon(true)}</button>`;
+        <button class="icon-btn eye" aria-pressed="true" aria-label="Afficher ${list[0].name}" title="Afficher / masquer">${eyeIcon(true)}</button>`;
       ul.appendChild(li);
     }
     tree.appendChild(sec);
@@ -526,6 +545,9 @@ function buildTree() {
       for (const s of members) s.userVisible = !anyOn;
       dropHiddenFromSelection();
       applyState();
+    } else if (state.quiz && state.quiz.mode === 'find' && item && (btn.classList.contains('side') || btn.classList.contains('item-name'))) {
+      // quiz « Trouver » : on peut aussi répondre depuis la liste (clavier, lecteur d'écran)
+      answerFromList(btn.classList.contains('side') ? [state.byId.get(btn.dataset.id)] : state.byKey.get(item.dataset.key));
     } else if (item && btn.classList.contains('side')) {
       const s = state.byId.get(btn.dataset.id);
       revealForSelection([s]);
@@ -549,8 +571,8 @@ function dropHiddenFromSelection() {
 }
 function eyeIcon(on) {
   return on
-    ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>'
-    : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.9 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+    ? '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>'
+    : '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.9 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
 }
 function updateTree() {
   const q = norm($('search').value.trim());
@@ -563,8 +585,8 @@ function updateTree() {
       li.classList.toggle('selected', members.some((s) => state.selection.has(s.id)));
       const eye = li.querySelector('.eye');
       const want = on ? 'on' : 'off';
-      if (eye.dataset.state !== want) { eye.innerHTML = eyeIcon(on); eye.dataset.state = want; }
-      for (const b of li.querySelectorAll('.side')) b.style.borderColor = state.selection.has(b.dataset.id) ? 'var(--accent)' : '';
+      if (eye.dataset.state !== want) { eye.innerHTML = eyeIcon(on); eye.dataset.state = want; eye.setAttribute('aria-pressed', String(on)); }
+      for (const b of li.querySelectorAll('.side')) b.setAttribute('aria-pressed', String(state.selection.has(b.dataset.id)));
       const m = members[0];
       const hit = !q || norm(m.name).includes(q) || norm(m.desc).includes(q) || m.key.toLowerCase().includes(q);
       li.hidden = !hit;
@@ -576,7 +598,7 @@ function updateTree() {
     const anyOn = members.some((s) => s.userVisible);
     const ce = sec.querySelector('.cat-eye');
     const want = anyOn ? 'on' : 'off';
-    if (ce.dataset.state !== want) { ce.innerHTML = eyeIcon(anyOn); ce.dataset.state = want; }
+    if (ce.dataset.state !== want) { ce.innerHTML = eyeIcon(anyOn); ce.dataset.state = want; ce.setAttribute('aria-pressed', String(anyOn)); }
     sec.querySelector('.cat-focus').setAttribute('aria-pressed', String(state.catFocus === sec.dataset.cat));
   }
 }
@@ -622,7 +644,7 @@ function nextQuestion() {
   const qz = state.quiz;
   const pool = quizPool();
   $('quiz-scope').textContent = `Questions tirées des ${pool.length} structures visibles. Masquez des catégories dans la liste pour cibler la révision.`;
-  if (pool.length < 2) { $('quiz-target').textContent = 'Affichez au moins deux structures.'; return; }
+  if (pool.length < 2) { $('quiz-target').textContent = 'Affichez au moins deux structures.'; announce('Affichez au moins deux structures pour lancer le quiz.'); return; }
   let t;
   do { t = pool[Math.floor(Math.random() * pool.length)]; } while (pool.length > 1 && qz.target && t.key === qz.target.key);
   qz.target = t; qz.tries = 0; qz.revealed = false; qz.done = false;
@@ -630,6 +652,7 @@ function nextQuestion() {
   if (qz.mode === 'find') {
     $('quiz-q').textContent = 'Cliquez dans la scène sur :';
     $('quiz-target').textContent = t.hemi === 'M' ? t.name : `${t.name} — ${HEMI_LONG[t.hemi].toLowerCase()}`;
+    announce(`Question : trouvez ${$('quiz-target').textContent}, dans la scène ou dans la liste.`);
     $('quiz-choices').hidden = true;
     state.selection = new Set();
   } else {
@@ -651,6 +674,7 @@ function nextQuestion() {
     }
     state.selection = new Set([t.id]);
     focusOn([t]);
+    announce(`Question : quelle est la structure en surbrillance ? ${choices.length} propositions.`);
   }
   updateScore();
   applyState();
@@ -666,12 +690,23 @@ function answerFind(s) {
     feedback(qz.tries === 0 ? 'Exact !' : 'Trouvé.', true);
   } else {
     qz.tries++;
-    const msg = s.key === qz.target.key ? 'Bonne structure, mais mauvais hémisphère.' : `Non : vous avez cliqué sur « ${sideName(s)} ».`;
+    const msg = s.key === qz.target.key ? 'Bonne structure, mais mauvais hémisphère.' : `Non : vous avez désigné « ${sideName(s)} ».`;
     if (qz.tries >= 3) { qz.total++; qz.done = true; qz.revealed = true; feedback(`${msg} La réponse est en surbrillance.`, false); }
     else feedback(`${msg} Essayez encore.`, false);
   }
   updateScore();
   applyState();
+}
+// réponse depuis la liste latérale : bouton G/D (un côté) ou nom (structure médiane, ou les deux côtés)
+function answerFromList(members) {
+  const qz = state.quiz;
+  if (qz.done) return;
+  if (members.length === 1) { answerFind(members[0]); return; }
+  if (members.some((s) => s === qz.target)) {
+    feedback('Bonne structure : précisez le côté avec G ou D.', true);
+    return;
+  }
+  answerFind(members[0]);
 }
 function answerName(btn, c) {
   const qz = state.quiz;
@@ -703,6 +738,22 @@ function stopQuiz() {
   resize();
   state.selection = new Set(); state.primary = null;
   applyState();
+}
+
+// ---------------------------------------------------------------- tiroir (écran étroit)
+const narrowMq = window.matchMedia('(max-width: 820px)');
+const isNarrow = () => narrowMq.matches;
+function setDrawer(open, { returnFocus = true } = {}) {
+  state.drawerOpen = open;
+  $('app').dataset.drawer = open ? 'open' : 'closed';
+  syncDrawer();
+  if (open) $('search').focus({ preventScroll: true });
+  else if (returnFocus) $('menu-btn').focus();
+}
+function syncDrawer() {
+  // tiroir fermé : hors de la tabulation et des lecteurs d'écran
+  $('panel').inert = isNarrow() && !state.drawerOpen;
+  $('menu-btn').setAttribute('aria-expanded', String(!!state.drawerOpen));
 }
 
 // ---------------------------------------------------------------- interface
@@ -764,10 +815,9 @@ function bindUI() {
     applyState();
   });
 
-  $('menu-btn').addEventListener('click', () => {
-    const app = $('app');
-    app.dataset.drawer = app.dataset.drawer === 'open' ? 'closed' : 'open';
-  });
+  $('menu-btn').addEventListener('click', () => setDrawer(!state.drawerOpen));
+  narrowMq.addEventListener('change', syncDrawer);
+  syncDrawer();
 
   $('quiz-btn').addEventListener('click', () => (state.quiz ? stopQuiz() : startQuiz('find')));
   $('quiz-close').addEventListener('click', stopQuiz);
@@ -780,7 +830,7 @@ function bindUI() {
   let down = null;
   canvas.addEventListener('pointerdown', (ev) => {
     down = { x: ev.clientX, y: ev.clientY, b: ev.button };
-    if (window.innerWidth <= 820) $('app').dataset.drawer = 'closed';
+    if (isNarrow() && state.drawerOpen) setDrawer(false, { returnFocus: false });
   });
   canvas.addEventListener('pointerup', (ev) => {
     if (!down || down.b !== 0) return;
@@ -796,9 +846,11 @@ function bindUI() {
     if (hit) select([hit.s.id], { point: hit.point });
     else clearSelection();
   });
+  bindSceneKeyboard();
   let hoverQueued = null;
   canvas.addEventListener('pointermove', (ev) => {
     if (ev.pointerType !== 'mouse' || ev.buttons) { hideTooltip(); return; }
+    state.keyCursor = false;
     hoverQueued = { x: ev.clientX, y: ev.clientY };
   });
   canvas.addEventListener('pointerleave', () => { hoverQueued = null; hideTooltip(); setHover(null); });
@@ -817,22 +869,92 @@ function bindUI() {
     canvas.style.cursor = hit ? 'pointer' : 'grab';
   };
   window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && !state.quiz && document.activeElement !== $('search')) clearSelection();
+    if (ev.key !== 'Escape') return;
+    if (isNarrow() && state.drawerOpen) { setDrawer(false); return; }
+    if (!state.quiz && document.activeElement !== $('search')) clearSelection();
   });
   controls.addEventListener('change', () => requestOcclusion(90));
   // la scène change de taille quand la colonne du quiz s'ouvre ou se ferme
   new ResizeObserver(resize).observe(stage);
 }
 function hideTooltip() { $('tooltip').hidden = true; }
+
+// Clavier : la scène prend le focus ; les flèches passent à la structure visible la plus proche
+// dans la direction choisie (à l'écran), Entrée ou Espace agit comme un clic.
+// seules les structures réellement visibles depuis le point de vue sont parcourues
+// (tampon d'identifiants, structures transparentes comprises)
+function keyboardCandidates() {
+  renderIds(true);
+  const out = [];
+  for (const s of state.structures) {
+    if (!s.mesh.visible || s.key === 'CerebralWhiteMatter') continue;
+    const a = s.candidates.find((c) => anchorVisible(s, c));
+    if (!a) continue;
+    const p = screenOf(a);
+    if (p.x >= 0 && p.y >= 0 && p.x <= stage.clientWidth && p.y <= stage.clientHeight) out.push({ s, p });
+  }
+  requestOcclusion(0); // le tampon sert aussi aux étiquettes : on le recalcule
+  return out;
+}
+function showKeyCursor(s, p) {
+  state.keyCursor = true;
+  setHover(s);
+  const tip = $('tooltip');
+  // en quiz, le nom n'est ni affiché ni lu : ce serait donner la réponse
+  if (state.quiz) { tip.hidden = true; announce('Structure suivante en surbrillance'); return; }
+  tip.textContent = sideName(s);
+  tip.style.left = `${p.x}px`; tip.style.top = `${p.y}px`;
+  tip.hidden = false;
+  announce(sideName(s));
+}
+function bindSceneKeyboard() {
+  const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  canvas.addEventListener('keydown', (ev) => {
+    if (dirs[ev.key]) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const list = keyboardCandidates();
+      if (!list.length) return;
+      const cur = state.hover && list.find((c) => c.s === state.hover);
+      let next;
+      if (!cur) {
+        // départ : la structure la plus proche du centre de la scène
+        const cx = stage.clientWidth / 2, cy = stage.clientHeight / 2;
+        next = list.reduce((a, b) => (Math.hypot(a.p.x - cx, a.p.y - cy) <= Math.hypot(b.p.x - cx, b.p.y - cy) ? a : b));
+      } else {
+        const [dx, dy] = dirs[ev.key];
+        let best = Infinity;
+        for (const c of list) {
+          if (c === cur) continue;
+          const vx = c.p.x - cur.p.x, vy = c.p.y - cur.p.y;
+          const along = vx * dx + vy * dy;
+          if (along <= 2) continue;
+          const score = along + 2 * Math.abs(vx * dy - vy * dx);
+          if (score < best) { best = score; next = c; }
+        }
+        if (!next) return;
+      }
+      showKeyCursor(next.s, next.p);
+    } else if ((ev.key === 'Enter' || ev.key === ' ') && state.hover) {
+      ev.preventDefault();
+      const s = state.hover;
+      if (state.quiz) { if (state.quiz.mode === 'find') answerFind(s); return; }
+      hideTooltip();
+      select([s.id]);
+    }
+  });
+  canvas.addEventListener('blur', () => { if (state.keyCursor) { setHover(null); hideTooltip(); } state.keyCursor = false; });
+}
 function setHover(s) {
   if (state.hover === s) return;
   const prev = state.hover;
   state.hover = s;
+  invalidate();
   for (const x of [prev, s]) {
     if (!x) continue;
     const focus = focusSet();
     if (focus && focus.has(x.id)) continue;
-    if (x === s && !state.quiz) x.mat.emissive.setRGB(0.18, 0.18, 0.2);
+    if (x === s && (!state.quiz || state.keyCursor)) x.mat.emissive.setRGB(0.18, 0.18, 0.2);
     else x.mat.emissive.setRGB(0, 0, 0);
   }
 }
@@ -843,6 +965,7 @@ function animate() {
   requestAnimationFrame(animate);
   const now = performance.now();
   if (camAnim) {
+    needsRender = true;
     const k = Math.min(1, (now - camAnim.t0) / camAnim.dur);
     const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
     camera.position.lerpVectors(camAnim.fromP, camAnim.toP, e);
@@ -850,16 +973,21 @@ function animate() {
     if (k >= 1) camAnim = null;
     requestOcclusion(60);
   }
-  controls.update();
+  if (controls.update()) needsRender = true;
   state.processHover?.();
   // pulsation douce de la structure sélectionnée
   if (!reduceMotion) {
-    const pulse = 0.22 + 0.13 * Math.sin(clock.getElapsedTime() * 3.2);
     const focus = focusSet();
     const single = state.selection.size > 0 || (state.quiz && state.quiz.revealed);
-    if (focus && single) for (const id of focus) state.byId.get(id).mat.emissive.copy(HIGHLIGHT).multiplyScalar(pulse);
+    if (focus && single) {
+      const pulse = 0.22 + 0.13 * Math.sin(clock.getElapsedTime() * 3.2);
+      for (const id of focus) state.byId.get(id).mat.emissive.copy(HIGHLIGHT).multiplyScalar(pulse);
+      needsRender = true;
+    }
   }
-  if (occlusionDue && now >= occlusionDue) { occlusionDue = 0; updateOcclusion(); }
+  if (occlusionDue && now >= occlusionDue) { occlusionDue = 0; updateOcclusion(); needsRender = true; }
+  if (!needsRender) return;
+  needsRender = false;
   renderer.render(scene, camera);
   placeLabels();
 }
